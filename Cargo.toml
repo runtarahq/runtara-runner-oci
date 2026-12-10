@@ -11,8 +11,8 @@ publish = false
 # runtara's crates are not published: they come from its repository, at the
 # revision revisions.env names (RUNTARA_REF). Keep both `rev`s equal to it.
 [dependencies]
-runtara-runner-sdk = { git = "https://github.com/runtarahq/runtara", rev = "40a378291b86443f550668eeea45cd701130599b" }
-runtara-executor = { git = "https://github.com/runtarahq/runtara", rev = "40a378291b86443f550668eeea45cd701130599b" }
+runtara-runner-sdk = { git = "https://github.com/runtarahq/runtara", rev = "66586b9864888bcdc6c54f1df528c9ddd7210e79" }
+runtara-executor = { git = "https://github.com/runtarahq/runtara", rev = "66586b9864888bcdc6c54f1df528c9ddd7210e79" }
 async-trait = "0.1"
 bytes = "1"
 libc = "0.2"
