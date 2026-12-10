@@ -1,0 +1,29 @@
+[package]
+name = "runtara-runner-oci"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/runtarahq/runtara-runner-oci"
+description = "A runtara runner: each workflow run in an OCI container of its own (runc, or gVisor's runsc), on runtara's executor protocol"
+publish = false
+
+# runtara's crates are not published: they come from its repository, at the
+# revision revisions.env names (RUNTARA_REF). Keep both `rev`s equal to it.
+[dependencies]
+runtara-runner-sdk = { git = "https://github.com/runtarahq/runtara", rev = "40a378291b86443f550668eeea45cd701130599b" }
+runtara-executor = { git = "https://github.com/runtarahq/runtara", rev = "40a378291b86443f550668eeea45cd701130599b" }
+async-trait = "0.1"
+bytes = "1"
+libc = "0.2"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "io-util", "net", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
