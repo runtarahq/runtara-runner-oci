@@ -24,6 +24,6 @@ of its own (`runc`, or gVisor's `runsc`). It is runtara's runner SDK
 - `cargo fmt --all -- --check`
 - `cargo clippy --all-targets --locked -- -D warnings`
 - `cargo test --locked`
-- `e2e/test_with_runtara.sh RUNTARA_CHECKOUT`: needs root for the runner
-  (through `sudo`), an OCI runtime, Postgres and docker, as runtara's suites
-  do.
+- `e2e/test_with_runtara.sh RUNTARA_CHECKOUT`: rootless `runc` as the user
+  running it (cgroup v2 delegated by systemd), Postgres and docker, as
+  runtara's suites need.

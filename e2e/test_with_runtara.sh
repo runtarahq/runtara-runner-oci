@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # runtara's own executor end-to-end suites (its e2e/test_executor_runner.sh)
 # with this runner in the executor's place: every workflow runs in a
-# container of its own. The runner starts containers, so it is started
-# through sudo, keeping the environment runtara's script gives it.
+# container of its own. Run as a user other than root, it starts rootless
+# containers (runc), so nothing here needs root; OCI_RUNTIME=runsc does.
 #
 #   e2e/test_with_runtara.sh RUNTARA_CHECKOUT [suite ...]
 #
@@ -22,11 +22,6 @@ actual=$(git -C "${runtara}" rev-parse HEAD)
 }
 (cd "${here}" && cargo build --locked)
 (cd "${runtara}" && RUNTARA_NO_INSTALL_TOOLS=1 scripts/build-agent-components.sh >&2)
-wrapper=$(mktemp)
-trap 'rm -f "${wrapper}"' EXIT
-cat > "${wrapper}" <<WRAPPER
-#!/usr/bin/env bash
-exec sudo -E RUNTARA_RUNNER_OCI_RUNTIME="${OCI_RUNTIME:-runc}" "${here}/target/debug/runtara-runner-oci" "\$@"
-WRAPPER
-chmod +x "${wrapper}"
-EXECUTOR_BIN="${wrapper}" "${runtara}/e2e/test_executor_runner.sh" "$@"
+RUNTARA_RUNNER_OCI_RUNTIME="${OCI_RUNTIME:-runc}" \
+EXECUTOR_BIN="${here}/target/debug/runtara-runner-oci" \
+    "${runtara}/e2e/test_executor_runner.sh" "$@"

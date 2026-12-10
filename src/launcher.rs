@@ -11,7 +11,10 @@
 //! - new PID, IPC, UTS, mount, cgroup and network namespaces: the network
 //!   namespace has no interface but loopback, so the guest's only way out is
 //!   descriptor 4, the socket its workflow API calls go over;
-//! - an unprivileged user (65534), no capabilities, no new privileges;
+//! - an unprivileged user (65534), no capabilities, no new privileges; or,
+//!   for a runner that is not root ([`Runtime::rootless`]), a user namespace
+//!   of its own in which the guest's root is the runner's own unprivileged
+//!   user, with its cgroup in the subtree systemd delegates to that user;
 //! - a cgroup of its own: memory held to the guest's linear memory plus
 //!   [`OVERHEAD_BYTES`], and a PID limit, both enforced by the kernel;
 //! - under `runsc`, gVisor's user-space kernel beneath all of that.
@@ -77,12 +80,23 @@ pub struct Runtime {
     pub binary: PathBuf,
     /// Its `--root`: this runner's containers alone.
     pub state: PathBuf,
+    /// The runner's own uid and gid when it is not root: containers are then
+    /// rootless (`runc` only), each in a user namespace that maps them alone,
+    /// with cgroups through systemd's delegation.
+    pub rootless: Option<(u32, u32)>,
 }
 
 impl Runtime {
     fn command(&self) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.binary);
         command.arg("--root").arg(&self.state);
+        if let Some((uid, _)) = self.rootless {
+            command.args(["--rootless", "true", "--systemd-cgroup"]);
+            // Where systemd's user manager listens, for the run's cgroup.
+            if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+                command.env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"));
+            }
+        }
         if self.kind == Kind::Runsc {
             // No interface in the sandbox at all.
             command.arg("--network=none");
@@ -231,7 +245,12 @@ impl OciLauncher {
         let mut process_args = vec!["/runtara-run".to_owned()];
         process_args.extend(args.iter().map(|arg| (*arg).to_owned()));
         process_args.extend(self.flags.iter().cloned());
-        let config = config(&self.rootfs, &process_args, memory_bytes);
+        let config = config(
+            &self.rootfs,
+            &process_args,
+            memory_bytes,
+            self.runtime.rootless,
+        );
         std::fs::write(bundle.join("config.json"), config.to_string())
             .map_err(|error| format!("a run's bundle: {error}"))?;
         Ok(bundle)
@@ -239,7 +258,12 @@ impl OciLauncher {
 }
 
 /// An OCI runtime configuration for one run: see the module's description.
-fn config(rootfs: &Path, args: &[String], memory_bytes: u64) -> Value {
+fn config(
+    rootfs: &Path,
+    args: &[String],
+    memory_bytes: u64,
+    rootless: Option<(u32, u32)>,
+) -> Value {
     let mut mounts = vec![
         json!({"destination": "/proc", "type": "proc", "source": "proc"}),
         json!({"destination": "/dev", "type": "tmpfs", "source": "tmpfs",
@@ -256,11 +280,33 @@ fn config(rootfs: &Path, args: &[String], memory_bytes: u64) -> Value {
             );
         }
     }
-    json!({
+    let mut namespaces = vec![
+        json!({"type": "pid"}),
+        json!({"type": "ipc"}),
+        json!({"type": "uts"}),
+        json!({"type": "mount"}),
+        json!({"type": "network"}),
+        json!({"type": "cgroup"}),
+    ];
+    // Rootless: the guest's root is the runner's own user, mapped alone.
+    let (user, mappings) = match rootless {
+        Some((uid, gid)) => {
+            namespaces.push(json!({"type": "user"}));
+            (
+                json!({"uid": 0, "gid": 0}),
+                Some((
+                    json!([{"containerID": 0, "hostID": uid, "size": 1}]),
+                    json!([{"containerID": 0, "hostID": gid, "size": 1}]),
+                )),
+            )
+        }
+        None => (json!({"uid": 65534, "gid": 65534}), None),
+    };
+    let mut config = json!({
         "ociVersion": "1.0.2",
         "process": {
             "terminal": false,
-            "user": {"uid": 65534, "gid": 65534},
+            "user": user,
             "args": args,
             "env": [],
             "cwd": "/",
@@ -272,10 +318,7 @@ fn config(rootfs: &Path, args: &[String], memory_bytes: u64) -> Value {
         "hostname": "run",
         "mounts": mounts,
         "linux": {
-            "namespaces": [
-                {"type": "pid"}, {"type": "ipc"}, {"type": "uts"},
-                {"type": "mount"}, {"type": "network"}, {"type": "cgroup"},
-            ],
+            "namespaces": namespaces,
             "resources": {
                 "memory": {"limit": memory_bytes, "swap": memory_bytes},
                 "pids": {"limit": PIDS},
@@ -290,7 +333,12 @@ fn config(rootfs: &Path, args: &[String], memory_bytes: u64) -> Value {
                 "/proc/sys", "/proc/sysrq-trigger",
             ],
         },
-    })
+    });
+    if let Some((uids, gids)) = mappings {
+        config["linux"]["uidMappings"] = uids;
+        config["linux"]["gidMappings"] = gids;
+    }
+    config
 }
 
 fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
@@ -498,6 +546,7 @@ mod tests {
             Path::new("/state/rootfs"),
             &["/runtara-run".into(), "run".into()],
             512 * 1024 * 1024,
+            None,
         );
         assert_eq!(config["root"]["readonly"], true);
         assert_eq!(config["process"]["user"]["uid"], 65534);
@@ -527,6 +576,33 @@ mod tests {
                 assert!(["/lib", "/lib64", "/usr"].contains(&mount["source"].as_str().unwrap()));
             }
         }
+    }
+
+    #[test]
+    fn a_rootless_runs_root_is_the_runners_own_user_alone() {
+        let config = config(
+            Path::new("/state/rootfs"),
+            &["/runtara-run".into(), "run".into()],
+            512 * 1024 * 1024,
+            Some((1003, 1004)),
+        );
+        assert_eq!(config["process"]["user"]["uid"], 0);
+        assert_eq!(
+            config["linux"]["uidMappings"],
+            json!([{"containerID": 0, "hostID": 1003, "size": 1}])
+        );
+        assert_eq!(
+            config["linux"]["gidMappings"],
+            json!([{"containerID": 0, "hostID": 1004, "size": 1}])
+        );
+        assert!(
+            config["linux"]["namespaces"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"type": "user"}))
+        );
+        assert_eq!(config["process"]["capabilities"]["bounding"], json!([]));
+        assert_eq!(config["process"]["noNewPrivileges"], true);
     }
 
     #[test]

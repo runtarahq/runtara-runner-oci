@@ -25,8 +25,11 @@ run.
 
 ## Run it
 
-It starts containers, so it runs as root, on a host that runs nothing else. It
-needs `runtara-run` from the same runtara revision
+Run as root, it starts containers as root. Run as any other user, it starts
+rootless ones (`runc` only): each in a user namespace of its own, where the
+guest's root is the runner's own unprivileged user, with its cgroup in the
+subtree systemd delegates to that user. Either way, give it a host that runs
+nothing else. It needs `runtara-run` from the same runtara revision
 (`RUNTARA_EXECUTOR_RUN_BIN`, default beside it), an OCI runtime, cgroup v2,
 and Landlock for `runc`.
 
@@ -61,8 +64,8 @@ runtara is pinned by commit in `revisions.env` and `Cargo.toml`.
 ## Test
 
 `e2e/test_with_runtara.sh RUNTARA_CHECKOUT` runs runtara's own executor suites
-with this runner in the executor's place, started through `sudo`, on Linux
-with an OCI runtime.
+with this runner in the executor's place, rootless as the user running it, on
+Linux with `runc` and cgroup v2 delegation.
 
 ## License
 

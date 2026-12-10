@@ -6,8 +6,10 @@
 //!
 //! It is runtara's runner SDK (`runtara-runner-sdk`: registration with its
 //! servers, the placement API over mutual TLS or pulled, placement groups,
-//! the run channel and the launch's credential) with an OCI launcher. It
-//! starts containers, so it runs as root, on a host that runs nothing else.
+//! the run channel and the launch's credential) with an OCI launcher. As
+//! root it starts containers as root; as any other user, rootless ones
+//! (`runc` only), each in a user namespace of its own, with cgroups in the
+//! subtree systemd delegates to that user.
 //!
 //! ```text
 //! runtara-runner-oci
@@ -34,10 +36,6 @@ async fn serve() -> Result<(), String> {
         )
         .with_writer(std::io::stderr)
         .init();
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } != 0 {
-        return Err("it starts containers: run it as root".into());
-    }
     let config = Config::from_env()?;
     let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let kind = Kind::parse(
@@ -45,6 +43,13 @@ async fn serve() -> Result<(), String> {
             .as_deref()
             .unwrap_or("runc"),
     )?;
+    // Not root: rootless containers, each in a user namespace of its own.
+    // SAFETY: geteuid, getuid and getgid have no preconditions.
+    let rootless =
+        (unsafe { libc::geteuid() } != 0).then(|| unsafe { (libc::getuid(), libc::getgid()) });
+    if rootless.is_some() && kind == Kind::Runsc {
+        return Err("runsc runs as root here: rootless containers are runc's".into());
+    }
     let binary = var("RUNTARA_RUNNER_OCI_RUNTIME_BIN").unwrap_or_else(|| match kind {
         Kind::Runc => "runc".to_owned(),
         Kind::Runsc => "runsc".to_owned(),
@@ -61,6 +66,7 @@ async fn serve() -> Result<(), String> {
         kind,
         binary: binary.into(),
         state: state.join("runtime"),
+        rootless,
     };
     let launcher = OciLauncher::new(
         Artifacts::new(&config.state_dir, compiler.clone())?,
@@ -94,6 +100,7 @@ async fn serve() -> Result<(), String> {
         name = ?config.name,
         pull = config.pull,
         runtime = ?kind,
+        rootless = rootless.is_some(),
         "runtara-runner-oci listening"
     );
     let registrar = node.registrar();
