@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The end-to-end suites start containers as root: they run where a runner
+  # may (e2e/test_with_runtara.sh), not here.
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+      - name: Pins agree
+        run: |
+          . ./revisions.env
+          test "$(grep -c "rev = \"${RUNTARA_REF}\"" Cargo.toml)" -eq 2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
