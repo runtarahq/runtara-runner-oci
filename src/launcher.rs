@@ -605,6 +605,105 @@ mod tests {
         assert_eq!(config["process"]["noNewPrivileges"], true);
     }
 
+    /// A container the launcher's way, running `args` (a program of the
+    /// host's, bound in through `/usr`), held to `memory_bytes`: its exit
+    /// status and standard output. Rootless unless root, as the runner is.
+    async fn contain(
+        dir: &Path,
+        name: &str,
+        args: &[&str],
+        memory_bytes: u64,
+    ) -> (std::process::ExitStatus, String) {
+        let rootfs = dir.join("rootfs");
+        for point in ["proc", "dev", "tmp", "lib", "lib64", "usr"] {
+            std::fs::create_dir_all(rootfs.join(point)).unwrap();
+        }
+        // SAFETY: geteuid, getuid and getgid have no preconditions.
+        let rootless =
+            (unsafe { libc::geteuid() } != 0).then(|| unsafe { (libc::getuid(), libc::getgid()) });
+        let runtime = Runtime {
+            kind: Kind::Runc,
+            binary: "runc".into(),
+            state: dir.join("state"),
+            rootless,
+        };
+        let bundle = dir.join(name);
+        std::fs::create_dir_all(&bundle).unwrap();
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        std::fs::write(
+            bundle.join("config.json"),
+            config(&rootfs, &args, memory_bytes, rootless).to_string(),
+        )
+        .unwrap();
+        let id = format!("{PREFIX}test-{name}-{}", uuid::Uuid::new_v4().simple());
+        let output = runtime
+            .command()
+            .args(["run", "--bundle"])
+            .arg(&bundle)
+            .arg(&id)
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        runtime.remove(&id).await;
+        (
+            output.status,
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        )
+    }
+
+    /// The kernel holds a run's container to its memory: one that takes more
+    /// is killed, alone, and another beside it goes on. And a container has
+    /// no network interface but loopback. Needs `runc` and cgroup v2 (and,
+    /// not as root, systemd's delegation): `RUNTARA_RUNNER_OCI_TEST=1`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_over_its_memory_is_killed_alone_and_has_no_way_out() {
+        if std::env::var_os("RUNTARA_RUNNER_OCI_TEST").is_none() {
+            eprintln!("skipped: set RUNTARA_RUNNER_OCI_TEST=1 where runc can start containers");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let held = 64 * 1024 * 1024;
+        let over = "b = bytearray(512 * 1024 * 1024); b[::4096] = b'x' * len(b[::4096]); print('survived')";
+        let calm = [
+            "/usr/bin/python3",
+            "-c",
+            "import time; time.sleep(3); print('fine')",
+        ];
+        let greedy_args = ["/usr/bin/python3", "-c", over];
+        let (beside, greedy) = tokio::join!(
+            contain(dir.path(), "beside", &calm, held),
+            contain(dir.path(), "greedy", &greedy_args, held),
+        );
+        assert!(
+            !greedy.0.success(),
+            "the greedy run was not stopped: {greedy:?}"
+        );
+        assert_ne!(greedy.1, "survived");
+        // Killed (SIGKILL, 128 + 9), as the kernel's OOM killer does.
+        assert_eq!(greedy.0.code(), Some(137), "{greedy:?}");
+        assert!(beside.0.success(), "{beside:?}");
+        assert_eq!(beside.1, "fine");
+        // The control: the same program, held to more than it takes, lives.
+        // So it was the limit that killed it above, and nothing else.
+        let roomy = contain(dir.path(), "roomy", &greedy_args, 1024 * 1024 * 1024).await;
+        assert!(roomy.0.success(), "{roomy:?}");
+        assert_eq!(roomy.1, "survived");
+        let (status, interfaces) = contain(
+            dir.path(),
+            "network",
+            &[
+                "/usr/bin/python3",
+                "-c",
+                "import socket; print(sorted(name for _, name in socket.if_nameindex()))",
+            ],
+            held,
+        )
+        .await;
+        assert!(status.success(), "{interfaces}");
+        assert_eq!(interfaces, "['lo']");
+    }
+
     #[test]
     fn runtimes_are_named() {
         assert_eq!(Kind::parse("runc").unwrap(), Kind::Runc);

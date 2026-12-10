@@ -67,6 +67,13 @@ runtara is pinned by commit in `revisions.env` and `Cargo.toml`.
 with this runner in the executor's place, rootless as the user running it, on
 Linux with `runc` and cgroup v2 delegation.
 
+`RUNTARA_RUNNER_OCI_TEST=1 cargo test` also starts real containers the
+runner's way (`runc`, rootless unless root):
+- one that takes more memory than it is held to is killed by the kernel;
+- one beside it goes on;
+- the same program held to more lives;
+- a container has no network interface but loopback.
+
 ## License
 
 AGPL-3.0-or-later, as runtara.
