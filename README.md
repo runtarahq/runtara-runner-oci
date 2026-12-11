@@ -61,7 +61,7 @@ compile needed:
   pre-release;
 - every tag `vX.Y.Z`: the release `vX.Y.Z`, `runtara-runner-oci-X.Y.Z.tar.gz`.
 
-Each has its `.sha256` and an attestation (`gh attestation verify`), and holds
+Each has its `.sha256` and holds
 the runner and the `runtara-run` it places in each container, built from the same runtara, with
 `SHA256SUMS`.
 
