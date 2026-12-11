@@ -1,0 +1,104 @@
+name: release
+# Linux x86-64 builds of runtara-runner-oci, ready to run, no compile needed:
+# - every push to main: runtara-runner-oci-<commit12>.tar.gz on the rolling `dev`
+#   pre-release (the newest 10 commits' builds and every one of the last 7
+#   days are kept, at most 100);
+# - a tag vX.Y.Z: the release vX.Y.Z, with runtara-runner-oci-X.Y.Z.tar.gz.
+# Each holds the runner and the runtara-run it places in each container (built from runtara at RUNTARA_REF), LICENSE, revisions.env and SHA256SUMS
+# under one directory named for the build, with its .sha256 and an
+# attestation. Built on Ubuntu 22.04: it runs where glibc is 2.35 or newer.
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+# Queue rather than cancel: an interrupted publish leaves a partial release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - name: Version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "name=${GITHUB_REF_runtara-runner-oci#v}" >> "$GITHUB_OUTPUT"
+            echo "release=${GITHUB_REF_runtara-runner-oci}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+            echo "release=dev" >> "$GITHUB_OUTPUT"
+          fi
+      - run: cargo build --release --locked
+      # runtara-run from the same runtara the runner is built against.
+      - name: runtara-run at RUNTARA_REF
+        run: |
+          . ./revisions.env
+          cargo install --locked --git https://github.com/runtarahq/runtara --rev "$RUNTARA_REF" --root runtara-run runtara-run
+      - name: Package
+        env:
+          VERSION: runtara-runner-oci-${{ steps.version.outputs.name }}
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/$VERSION"
+          install -m 0555 target/release/runtara-runner-oci runtara-run/bin/runtara-run "dist/$VERSION/"
+          install -m 0444 LICENSE revisions.env "dist/$VERSION/"
+          (cd "dist/$VERSION" && sha256sum * > SHA256SUMS)
+          cd dist
+          tarball="$VERSION.tar.gz"
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+            --mtime="@$(git log -1 --format=%ct)" -czf "$tarball" "$VERSION"
+          sha256sum "$tarball" > "$tarball.sha256"
+          [[ $(tar -tzf "$tarball" | cut -d/ -f1 | sort -u) == "$VERSION" ]]
+          mkdir unpacked && tar -xzf "$tarball" -C unpacked
+          (cd "unpacked/$VERSION" && sha256sum --check SHA256SUMS && ./runtara-runner-oci --version && { ./runtara-run 2>&1 || true; } | grep -q 'usage: runtara-run')
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/runtara-runner-oci-${{ steps.version.outputs.name }}.tar.gz
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE: ${{ steps.version.outputs.release }}
+          BUILD: ${{ steps.version.outputs.name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          bundle="runtara-runner-oci-$BUILD.tar.gz"
+          if [ "$RELEASE" != dev ]; then
+            gh release create "$RELEASE" --verify-tag --title "$RELEASE" \
+              --notes "runtara-runner-oci $RELEASE for Linux x86-64: $bundle (checked against its .sha256, attested)." \
+              "$bundle" "$bundle.sha256"
+            exit 0
+          fi
+          notes="Builds of main, one per push: runtara-runner-oci-COMMIT.tar.gz, the newest 10 commits and every one of the last 7 days. Newest: $bundle, built from ${GITHUB_SHA}."
+          if gh release view dev >/dev/null 2>&1; then
+            gh release upload dev --clobber "$bundle" "$bundle.sha256"
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release edit dev --prerelease --latest=false --title "Builds of main (dev)" --notes "$notes"
+          else
+            gh release create dev --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Builds of main (dev)" --notes "$notes" "$bundle" "$bundle.sha256"
+          fi
+          id=$(gh api "repos/$GH_REPO/releases/tags/dev" --jq .id)
+          gh api --paginate "repos/$GH_REPO/releases/$id/assets?per_page=100" --jq '.[] | [.id, .name, .created_at] | @tsv' > assets.tsv
+          cutoff=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          keep=$(sed -nE 's/^[0-9]+\truntara-runner-oci-([0-9a-f]{12})\.tar\.gz(\.sha256)?\t(.*)$/\3 \1/p' assets.tsv \
+              | sort -r | awk -v cutoff="$cutoff" '!seen[$2]++ { n++; if (n <= 10 || ($1 >= cutoff && n <= 100)) print $2 }')
+          while IFS=$'\t' read -r asset name _; do
+            build=$(sed -nE 's/^runtara-runner-oci-([0-9a-f]{12})\.tar\.gz(\.sha256)?$/\1/p' <<< "$name")
+            [ -n "$build" ] || continue
+            grep -qxF "$build" <<< "$keep" && continue
+            echo "removing $name"
+            gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset"
+          done < assets.tsv
