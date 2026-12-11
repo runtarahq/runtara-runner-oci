@@ -53,6 +53,24 @@ At start it checks that the sandbox holds on the host (where workflows are
 compiled) and inside a container (where they run), and removes containers a
 runner before it left behind. On stopping it removes its containers.
 
+## Install
+
+Ready to run on Linux x86-64 (glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+), no
+compile needed:
+- every push to main: `runtara-runner-oci-<commit12>.tar.gz` on the rolling `dev`
+  pre-release;
+- every tag `vX.Y.Z`: the release `vX.Y.Z`, `runtara-runner-oci-X.Y.Z.tar.gz`.
+
+Each has its `.sha256` and an attestation (`gh attestation verify`), and holds
+the runner and the `runtara-run` it places in each container, built from the same runtara, with
+`SHA256SUMS`.
+
+```sh
+gh release download dev -R runtarahq/runtara-runner-oci -p 'runtara-runner-oci-*.tar.gz*'
+sha256sum --check runtara-runner-oci-*.tar.gz.sha256
+tar -xzf runtara-runner-oci-*.tar.gz
+```
+
 ## Build
 
 ```sh
