@@ -22,9 +22,10 @@
 //! Inside, `runtara-run` sandboxes itself as it does in a process of its own
 //! (seccomp, and Landlock where the kernel has it: gVisor's has none, so under
 //! `runsc` it runs `--no-landlock`). It gets the compiled workflow on
-//! descriptor 3 and the API socket on descriptor 4 (`--preserve-fds 2`), and
-//! its spec on standard input, as from `runtara-executor`; how it ended is
-//! read the same way (`runtara_executor::launcher::run_ended`).
+//! descriptor 3 and the API socket on descriptor 4 (`runc --preserve-fds 2`,
+//! `runsc --pass-fd 3:3 --pass-fd 4:4`), and its spec on standard input, as
+//! from `runtara-executor`; how it ended is read the same way
+//! (`runtara_executor::launcher::run_ended`).
 //!
 //! Workflows are compiled on the host, by a sandboxed `runtara-run compile`,
 //! into the compile cache the process runner keeps
@@ -69,6 +70,15 @@ impl Kind {
             other => Err(format!(
                 "{other} is not an OCI runtime this runner knows (runc, runsc)"
             )),
+        }
+    }
+
+    /// Runtime-specific `run` flags that pass host descriptors 3 and 4 into
+    /// the guest container at the same descriptor numbers.
+    fn preserve_fds_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Runc => &["--preserve-fds", "2"],
+            Self::Runsc => &["--pass-fd", "3:3", "--pass-fd", "4:4"],
         }
     }
 }
@@ -422,7 +432,9 @@ impl Launcher for OciLauncher {
         let ours = tokio::net::UnixStream::from_std(ours)?;
         let mut command = self.runtime.command();
         command
-            .args(["run", "--preserve-fds", "2", "--bundle"])
+            .arg("run")
+            .args(self.runtime.kind.preserve_fds_args())
+            .arg("--bundle")
             .arg(&bundle)
             .arg(&id)
             .stdin(Stdio::piped())
@@ -457,8 +469,8 @@ impl Launcher for OciLauncher {
 }
 
 /// Has `command`'s process (the OCI runtime, which hands them on as the
-/// container's, `--preserve-fds 2`) hold `three` and `four` as descriptors 3
-/// and 4.
+/// container's via [`Kind::preserve_fds_args`]) hold `three` and `four` as
+/// descriptors 3 and 4.
 fn on_three_and_four(command: &mut tokio::process::Command, three: OwnedFd, four: OwnedFd) {
     use std::os::fd::AsRawFd;
     // SAFETY: only fcntl, dup2 and close, which are async-signal-safe.
@@ -709,5 +721,14 @@ mod tests {
         assert_eq!(Kind::parse("runc").unwrap(), Kind::Runc);
         assert_eq!(Kind::parse("runsc").unwrap(), Kind::Runsc);
         assert!(Kind::parse("crun").is_err());
+    }
+
+    #[test]
+    fn each_runtime_uses_its_own_fd_passing_flags() {
+        assert_eq!(Kind::Runc.preserve_fds_args(), &["--preserve-fds", "2"]);
+        assert_eq!(
+            Kind::Runsc.preserve_fds_args(),
+            &["--pass-fd", "3:3", "--pass-fd", "4:4"]
+        );
     }
 }
